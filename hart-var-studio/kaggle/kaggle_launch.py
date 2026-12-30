@@ -2,6 +2,7 @@
 
 Run from kaggle/hart_studio.ipynb. It keeps running until the cell is stopped.
 """
+import json
 import os
 import re
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -20,6 +22,7 @@ WEIGHTS = Path(os.environ.get("HART_WEIGHTS", "/tmp/hart_weights"))
 FASTERVAR_COMMIT = "a85c8d66bebeffd60554f9a54fe88f8f60ed0e8f"
 CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
 PORT = 8000
+REGISTER_TIMEOUT, REACHABLE_TIMEOUT, RETRY_SECONDS = 60, 1200, 10
 
 
 def must(cmd, cwd=None):
@@ -95,25 +98,54 @@ def wait_until_ready(server):
             time.sleep(1)
 
 
+def tunnel_command():
+    return [str(CLOUDFLARED), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{PORT}"]
+
+
+def dns_is_published(host):
+    """Asks public DNS over HTTPS, so this machine does not cache an early "does not exist"."""
+    try:
+        with urllib.request.urlopen(f"https://dns.google/resolve?name={host}&type=A", timeout=10) as r:
+            return bool(json.load(r).get("Answer"))
+    except (OSError, ValueError):
+        return False
+
+
+def is_reachable(url):
+    if not dns_is_published(url.removeprefix("https://")):
+        return False
+    request = urllib.request.Request(f"{url}/api/health", headers={"User-Agent": "hart-studio"})
+    try:
+        urllib.request.urlopen(request, timeout=10).close()
+        return True
+    except OSError:
+        return False
+
+
 def open_tunnel():
-    tunnel = subprocess.Popen(
-        [str(CLOUDFLARED), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{PORT}"],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    )
-    lines, found = [], threading.Event()
+    tunnel = subprocess.Popen(tunnel_command(), text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines, urls, registered = deque(maxlen=40), [], threading.Event()
 
     def read():  # keeps draining, so cloudflared never blocks on a full pipe
         for line in tunnel.stdout:
-            if not found.is_set():
-                lines.append(line)
-                if find_tunnel_url(line):
-                    found.set()
+            lines.append(line)
+            if not urls and find_tunnel_url(line):
+                urls.append(find_tunnel_url(line))
+            if "Registered tunnel connection" in line:
+                registered.set()
 
     threading.Thread(target=read, daemon=True).start()
-    if not found.wait(60):
-        tunnel.terminate()
-        raise RuntimeError("Cloudflare gave no URL within 60 s:\n" + "".join(lines[-20:]))
-    return tunnel, find_tunnel_url(lines[-1])
+    if registered.wait(REGISTER_TIMEOUT) and urls:
+        # Cloudflare can publish the hostname minutes late. A new tunnel would only restart that wait.
+        print("Tunnel connected. Waiting for Cloudflare to publish its address, which can take several minutes...",
+              flush=True)
+        deadline = time.time() + REACHABLE_TIMEOUT
+        while time.time() < deadline and tunnel.poll() is None:
+            if is_reachable(urls[0]):
+                return tunnel, urls[0]
+            time.sleep(RETRY_SECONDS)
+    tunnel.terminate()
+    raise RuntimeError("The Cloudflare tunnel never became reachable. Its last log lines:\n" + "".join(list(lines)))
 
 
 def main():
