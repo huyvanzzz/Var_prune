@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HART-0.7B: Base vs FasterVAR</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>HART-0.7B <span>Base vs FasterVAR</span></h1>
+    <form id="connect-form">
+      <label for="backend">Backend URL</label>
+      <input id="backend" type="url" required placeholder="https://….trycloudflare.com" spellcheck="false">
+      <button type="submit">Connect</button>
+    </form>
+    <p id="status" data-state="off" role="status">Not connected</p>
+  </header>
+
+  <main>
+    <form id="generate-form">
+      <div class="field prompt">
+        <label for="prompt">Prompt</label>
+        <textarea id="prompt" rows="2" maxlength="1000" required>A ceramic teapot on a linen tablecloth by a sunlit window, 35mm film photo</textarea>
+      </div>
+      <div class="field">
+        <label for="seed">Seed</label>
+        <div class="joined">
+          <input id="seed" type="number" min="0" max="2147483647" step="1" value="42" required>
+          <button id="random-seed" type="button">Random</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="cfg">CFG scale</label>
+        <input id="cfg" type="number" min="1" max="10" step="0.1" value="4.5" required>
+      </div>
+      <button id="generate" class="primary" type="submit" disabled>Generate comparison</button>
+    </form>
+    <p id="message" role="alert" hidden></p>
+
+    <section class="stage" aria-label="Generated images">
+      <figure>
+        <figcaption><h2>Base</h2><p>HART-0.7B, unmodified</p></figcaption>
+        <div class="frame"><img id="img-base" alt="Base result" hidden><span>No image yet</span></div>
+        <dl><div><dt>AR</dt><dd id="base-ar">—</dd></div><div><dt>End to end</dt><dd id="base-e2e">—</dd></div></dl>
+      </figure>
+      <figure>
+        <figcaption><h2>FasterVAR</h2><p>Authors’ settings: CFG off at scales 48 and 64, low-rank at 64 (α 0.96)</p></figcaption>
+        <div class="frame"><img id="img-fast" alt="FasterVAR result" hidden><span>No image yet</span></div>
+        <dl><div><dt>AR</dt><dd id="fast-ar">—</dd></div><div><dt>End to end</dt><dd id="fast-e2e">—</dd></div></dl>
+      </figure>
+    </section>
+
+    <section class="metrics" aria-label="Metrics">
+      <dl>
+        <div><dt>AR speedup</dt><dd id="m-ar">—</dd></div>
+        <div><dt>End-to-end speedup</dt><dd id="m-e2e">—</dd></div>
+        <div><dt>PSNR (dB)</dt><dd id="m-psnr">—</dd></div>
+        <div><dt>SSIM</dt><dd id="m-ssim">—</dd></div>
+        <div><dt>LPIPS (lower is closer)</dt><dd id="m-lpips">—</dd></div>
+      </dl>
+      <button id="open-swipe" type="button" disabled>Compare by swiping</button>
+    </section>
+  </main>
+
+  <dialog id="swipe" aria-label="Swipe comparison">
+    <div class="swipe-head"><span>Base</span><button id="close-swipe" type="button">Close</button><span>FasterVAR</span></div>
+    <div class="swipe-stage">
+      <img id="swipe-base" alt="Base result">
+      <img id="swipe-fast" alt="FasterVAR result">
+      <i id="swipe-line"></i>
+      <input id="swipe-range" type="range" min="0" max="100" value="50" aria-label="Divider position">
+    </div>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>
