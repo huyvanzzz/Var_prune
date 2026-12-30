@@ -80,3 +80,9 @@ What the paper leaves open, so a reimplementation must choose:
 - [code] The diffusion gap comes from upstream: the FasterVAR loop disables autocast and calls `diffloss` on `.float()` input (FP32), while the baseline loop stays under FP16 autocast. Kept as the authors wrote it.
 - PSNR Base vs FasterVAR was 23.24 dB with the authors' RNG use and 23.97 dB with identical diffusion noise. The small gap does not justify changing upstream, so the RNG is left alone.
 - The probe script is removed; `kaggle/kaggle_launch.py` reuses its setup.
+
+## Decision: FP16 diffusion in both branches (2026-12-30)
+- Supersedes "kept as the authors wrote it" for diffusion precision only.
+- [paper] FasterVAR reports no HART result, and never mentions precision. The closest case is STAR (alpha 0.96 at scale 64, no skipped scales): 1.74x.
+- Expected from the stage timings, not yet measured: FasterVAR about 2600 ms, about 1.7x over Base.
+- Image quality with FP16 diffusion is checked at server startup against the FP32 image (same prompt and seed).

@@ -1,6 +1,6 @@
 # HART-0.7B: Base vs FasterVAR
 
-Side-by-side image and latency comparison. FasterVAR runs with the fixed settings from its authors' `sample_fastervar.py`.
+Side-by-side image and latency comparison. FasterVAR runs with the fixed settings from its authors' `sample_fastervar.py`, except that diffusion uses FP16 like Base.
 
 ## Run for real
 
@@ -24,7 +24,8 @@ Open http://localhost:3000 and connect to `http://localhost:8000`.
 ## Reading the numbers
 
 - **AR** is the transformer loop only. **End to end** adds the text encoder, residual diffusion and VAE decode.
-- The authors' FasterVAR code runs residual diffusion in FP32, while Base runs it in FP16. On a T4 that step takes about 1.3 s instead of 0.34 s, so the end-to-end speedup is much smaller than the AR speedup.
+- Residual diffusion runs in FP16 in both branches. The authors' FasterVAR code runs it in FP32, which cost about 1 s on a T4 and has nothing to do with the method. This is the only change to their setup.
+- At startup the server prints the PSNR between FasterVAR images made with FP16 and with the authors' FP32 diffusion.
 - Both branches use HART's PyTorch RMSNorm, because its CUDA kernel does not build on Kaggle.
 
 ## Tests

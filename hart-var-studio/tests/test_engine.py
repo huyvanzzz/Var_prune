@@ -37,12 +37,25 @@ def test_ar_time_excludes_wrapped_stages():
 
 # The tests below need torch: run them in the Python 3.10 model environment.
 
+PRECISION = ["FP32"]
+
+
+@contextlib.contextmanager
+def fake_autocast(device, dtype=None, enabled=True):
+    PRECISION.append(str(dtype) if enabled else "FP32")
+    try:
+        yield
+    finally:
+        PRECISION.pop()
+
+
 class FakeHart:
     """Stands in for HARTForT2I: same call signature, tiny output, records its arguments."""
 
     def __init__(self, torch, value):
         self.torch, self.value, self.calls = torch, value, []
-        self.diffloss = type("Diff", (), {"sample": lambda self: None})()
+        self.diffusion_precision = []
+        self.diffloss = type("Diff", (), {"sample": lambda _: self.diffusion_precision.append(PRECISION[-1])})()
         self.vae_proxy = (type("Vae", (), {"fhat_to_img": lambda self, img: img})(),)
 
     def _infer(self, **kwargs):
@@ -54,7 +67,8 @@ class FakeHart:
         return self._infer(name="base", **kwargs)
 
     def autoregressive_infer_cfg_fastervar(self, **kwargs):
-        return self._infer(name="fastervar", **kwargs)
+        with self.torch.autocast("cuda", enabled=False):  # as the authors' code does around diffusion
+            return self._infer(name="fastervar", **kwargs)
 
 
 @pytest.fixture
@@ -62,6 +76,7 @@ def make_engine(monkeypatch):
     torch = pytest.importorskip("torch")
     from backend.runners.hart_engine import HartEngine
 
+    monkeypatch.setattr(torch, "autocast", fake_autocast)
     monkeypatch.setattr(torch.cuda, "device", lambda i: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "synchronize", lambda i=None: None)
     monkeypatch.setattr(torch.Tensor, "to", lambda self, *a, **k: self)
@@ -90,3 +105,17 @@ def test_nan_image_is_an_error_not_a_black_picture(make_engine):
     engine, _ = make_engine(fast=float("nan"))
     with pytest.raises(RuntimeError, match="FasterVAR.*NaN"):
         engine.generate("a cup", seed=1, cfg_scale=4.5)
+
+
+def test_diffusion_runs_in_fp16_in_both_branches(make_engine):
+    engine, (base, fast) = make_engine()
+    engine.generate("a cup", seed=1, cfg_scale=4.5)
+    assert base.diffusion_precision == fast.diffusion_precision == ["torch.float16"]
+
+
+def test_precision_check_compares_fp16_with_authors_fp32_then_restores_fp16(make_engine):
+    engine, (_, fast) = make_engine()
+    assert engine.fp16_vs_fp32_psnr("a cup", seed=1) == 100.0  # the fake returns identical images
+    assert set(fast.diffusion_precision) == {"torch.float16", "FP32"}
+    engine.generate("a cup", seed=1, cfg_scale=4.5)
+    assert fast.diffusion_precision[-1] == "torch.float16"
