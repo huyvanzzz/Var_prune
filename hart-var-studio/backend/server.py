@@ -3,6 +3,7 @@ import base64
 import io
 import logging
 import os
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -74,6 +75,6 @@ def app() -> FastAPI:
     """Factory for `uvicorn backend.server:app --factory`."""
     if os.environ.get("HART_STUDIO_MOCK") == "1":
         return create_app(MockStudioEngine())
-    raise RuntimeError(
-        "The real GPU engine is not implemented yet. Set HART_STUDIO_MOCK=1 to use mock mode."
-    )
+    from backend.runners.hart_engine import load_engine  # needs torch, HART and two GPUs
+
+    return create_app(load_engine(Path(os.environ["HART_WEIGHTS"])))

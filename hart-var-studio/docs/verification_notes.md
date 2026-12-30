@@ -64,3 +64,19 @@ What the paper leaves open, so a reimplementation must choose:
 ## Kaggle finding (first probe run)
 - Kaggle runs Python 3.13. HART's pins (`torch 2.3.0`, `transformers 4.42.2` with `tokenizers<0.20`) have no 3.13 builds, so the install fails.
 - [run] The same pins resolve to binary wheels for Linux on Python 3.10, the version in HART's README. The probe therefore creates its own Python 3.10 environment with `uv`.
+
+## T4 x2 measurements (second probe run, 1024x1024, median of 3 after warm-up)
+
+| | Base (cuda:0) | FasterVAR (cuda:1) | Speedup |
+| :-- | --: | --: | --: |
+| AR loop | 3370 ms | 1518 ms | 2.22x |
+| Residual diffusion | 340 ms | 1297 ms | 0.26x |
+| VAE decode | 754 ms | 744 ms | same |
+| Total without text encoder (83 ms) | 4458 ms | 3559 ms | 1.25x |
+| Peak VRAM | 8.31 GB | 4.68 GB | |
+
+- **U4 PASS:** FP16 output is finite and VRAM is well below 14.5 GB.
+- **U3 resolved with the fallback:** the CUDA kernel does not build (Kaggle CUDA 13.0, PyTorch CUDA 12.1). Both branches use HART's PyTorch `LlamaRMSNorm`; attention uses SDPA.
+- [code] The diffusion gap comes from upstream: the FasterVAR loop disables autocast and calls `diffloss` on `.float()` input (FP32), while the baseline loop stays under FP16 autocast. Kept as the authors wrote it.
+- PSNR Base vs FasterVAR was 23.24 dB with the authors' RNG use and 23.97 dB with identical diffusion noise. The small gap does not justify changing upstream, so the RNG is left alone.
+- The probe script is removed; `kaggle/kaggle_launch.py` reuses its setup.
