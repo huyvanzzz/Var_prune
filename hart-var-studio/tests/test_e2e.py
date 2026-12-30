@@ -1,4 +1,5 @@
 """Drives the real frontend in Edge against a live mock backend."""
+import base64
 import functools
 import http.server
 import re
@@ -80,17 +81,17 @@ def _connect(page, urls):
 
 
 def test_generate_and_swipe_without_console_errors(page, urls):
-    generate = page.get_by_role("button", name="Generate comparison")
+    generate = page.get_by_role("button", name="Generate", exact=True)
     expect(generate).to_be_disabled()
     _connect(page, urls)
-    page.get_by_label("Prompt").fill("a red apple")
+    page.get_by_label("Prompt", exact=True).fill("a red apple")
     generate.click()
     expect(page.locator("#m-ar")).to_have_text("1.60×")
     expect(page.locator("#m-lpips")).to_have_text("—")
     for img in ("#img-base", "#img-fast"):
         assert page.locator(img).evaluate("e => e.naturalWidth") == 1024
 
-    page.get_by_role("button", name="Compare by swiping").click()
+    page.get_by_role("button", name="Swipe Compare").click()
     page.locator("#swipe-range").fill("25")
     clip = page.locator("#swipe-fast").evaluate("e => getComputedStyle(e).clipPath")
     assert re.search(r"\b25%", clip)
@@ -107,8 +108,8 @@ def test_backend_url_survives_reload(page, urls):
 
 def test_generation_error_is_shown_and_ui_recovers(page, urls):
     _connect(page, urls)
-    page.get_by_label("Prompt").fill("fail")
-    button = page.get_by_role("button", name="Generate comparison")
+    page.get_by_label("Prompt", exact=True).fill("fail")
+    button = page.get_by_role("button", name="Generate", exact=True)
     button.click()
     expect(page.locator("#message")).to_contain_text("CUDA out of memory")
     expect(button).to_be_enabled()
@@ -117,7 +118,7 @@ def test_generation_error_is_shown_and_ui_recovers(page, urls):
 def test_unreachable_backend_is_reported(page):
     page.get_by_label("Backend URL").fill("http://127.0.0.1:9")
     page.get_by_role("button", name="Connect").click()
-    expect(page.locator("#message")).to_contain_text("Cannot reach the backend")
+    expect(page.locator("#message")).to_contain_text("Cannot reach backend")
 
 
 def test_only_fastervar_and_no_method_controls(page):
@@ -129,3 +130,23 @@ def test_only_fastervar_and_no_method_controls(page):
 def test_no_horizontal_scroll_on_phone(page):
     page.set_viewport_size({"width": 390, "height": 800})
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+def test_preset_fills_the_prompt(page):
+    page.get_by_role("button", name="Tokyo rain").click()
+    expect(page.get_by_label("Prompt", exact=True)).to_have_value(re.compile("rainy Tokyo alleyway"))
+
+
+def test_each_download_button_saves_its_own_image(page, urls):
+    _connect(page, urls)
+    page.get_by_label("Seed", exact=True).fill("7")
+    page.get_by_role("button", name="Generate", exact=True).click()
+    for label, img, filename in (
+        ("Download Base PNG", "#img-base", "hart_base_seed7.png"),
+        ("Download FasterVAR PNG", "#img-fast", "hart_fastervar_seed7.png"),
+    ):
+        with page.expect_download() as download:
+            page.get_by_role("button", name=label).click()
+        assert download.value.suggested_filename == filename
+        shown = page.locator(img).get_attribute("src").split(",", 1)[1]
+        assert Path(download.value.path()).read_bytes() == base64.b64decode(shown)
