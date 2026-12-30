@@ -39,3 +39,26 @@ def test_ar_time_excludes_wrapped_stages():
     result, ms = timer.run(whole)
     assert result == "result"
     assert ms == {"vae": 250.0, "ar": 1000.0, "total": 1250.0}
+
+
+def test_model_env_uses_harts_python_and_pins_not_kaggles():
+    probe = _probe()
+    venv, install = probe.env_commands()
+    assert venv[venv.index("--python") + 1] == "3.10"  # HART's README; Kaggle is on 3.13
+    assert install[install.index("--python") + 1] == str(probe.ENV_PYTHON)
+    for pin in ("torch==2.3.0", "transformers==4.42.2", "numpy==1.26.4", "accelerate==0.27.2"):
+        assert pin in install
+
+
+def test_setup_failure_still_prints_a_report(monkeypatch, tmp_path, capsys):
+    probe = _probe()
+
+    def broken():
+        raise RuntimeError("pip exploded")
+
+    monkeypatch.setattr(probe, "ROOT", tmp_path)
+    monkeypatch.setattr(probe, "setup", broken)
+    monkeypatch.setattr(probe.sys, "argv", ["kaggle_probe.py"])
+    assert probe.main() == 1
+    out = capsys.readouterr().out
+    assert "pip exploded" in out.split("===== PROBE REPORT =====")[1]

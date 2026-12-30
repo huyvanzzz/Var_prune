@@ -60,3 +60,7 @@ What the paper leaves open, so a reimplementation must choose:
 - DepthVAR is dropped. The comparison is Base vs FasterVAR only.
 - FasterVAR runs exactly as hardcoded in the authors' `sample_fastervar.py`: cfg 0 at the last two scales, alpha '0.96'. The API and page expose no FasterVAR parameters.
 - `kaggle/kaggle_probe.py` measures U3 and U4 on T4 x2 before the real engine (Task 4) is written.
+
+## Kaggle finding (first probe run)
+- Kaggle runs Python 3.13. HART's pins (`torch 2.3.0`, `transformers 4.42.2` with `tokenizers<0.20`) have no 3.13 builds, so the install fails.
+- [run] The same pins resolve to binary wheels for Linux on Python 3.10, the version in HART's README. The probe therefore creates its own Python 3.10 environment with `uv`.

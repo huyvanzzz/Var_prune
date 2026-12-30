@@ -14,7 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(os.environ.get("HART_PROBE_ROOT", "/kaggle/working/hart_probe"))
-DEPS, REPO = ROOT / "deps", ROOT / "FasterVAR"
+REPO = ROOT / "FasterVAR"
+ENV = Path(os.environ.get("HART_PROBE_ENV", "/tmp/hart_env"))
+ENV_PYTHON = ENV / "bin" / "python"
 WEIGHTS = Path(os.environ.get("HART_PROBE_WEIGHTS", "/tmp/hart_weights"))
 FASTERVAR_COMMIT = "a85c8d66bebeffd60554f9a54fe88f8f60ed0e8f"
 NUM_SCALES = 14
@@ -72,27 +74,40 @@ def must(cmd, **kw):
         raise RuntimeError(f"{' '.join(map(str, cmd))}\n{out[-3000:]}")
 
 
-def fetch_repo_and_build():
+def fetch_repo():
     if not (REPO / "hart").exists():
         REPO.mkdir(parents=True, exist_ok=True)
         must(["git", "init", "-q"], cwd=REPO)
         must(["git", "fetch", "-q", "--depth", "1", "https://github.com/sen-mao/FasterVAR", FASTERVAR_COMMIT], cwd=REPO)
         must(["git", "checkout", "-q", "FETCH_HEAD"], cwd=REPO)
+
+
+def build_kernels():
     # setup.py crashes when TORCH_CUDA_ARCH_LIST is set, and autodetects the GPU when it is not.
-    env = {k: v for k, v in os.environ.items() if k != "TORCH_CUDA_ARCH_LIST"}
+    env = {k: v for k, v in os.environ.items() if k not in ("TORCH_CUDA_ARCH_LIST", "PYTHONPATH")}
     code, out = sh(
-        [sys.executable, "setup.py", "build_ext", "--build-lib", str(ROOT / "kernels")],
+        [str(ENV_PYTHON), "setup.py", "build_ext", "--build-lib", str(ROOT / "kernels")],
         cwd=REPO / "hart/hart/kernels", env=env,
     )
     (ROOT / "kernel_build.log").write_text(out)
     return {"ok": code == 0, "log_tail": "" if code == 0 else out[-2500:]}
 
 
-def install_deps():
-    # Separate folder: Kaggle's own packages stay untouched. Versions are HART's pins.
-    must([sys.executable, "-m", "pip", "install", "-q", "--target", str(DEPS),
-          "transformers==4.42.2", "numpy==1.26.4"])
-    must([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--target", str(DEPS), "accelerate==0.27.2"])
+def env_commands():
+    """HART pins packages that have no builds for Kaggle's Python, so the model gets its own Python 3.10."""
+    uv = [sys.executable, "-m", "uv"]
+    return (
+        [*uv, "venv", "-q", "--clear", "--python", "3.10", str(ENV)],
+        [*uv, "pip", "install", "-q", "--python", str(ENV_PYTHON), "--only-binary", ":all:",
+         "torch==2.3.0", "transformers==4.42.2", "accelerate==0.27.2", "numpy==1.26.4",
+         "scipy", "pillow", "packaging", "setuptools<70", "ninja"],
+    )
+
+
+def install_env():
+    must([sys.executable, "-m", "pip", "install", "-q", "uv"])
+    for command in env_commands():
+        must(command)
 
 
 def download_weights():
@@ -104,12 +119,12 @@ def download_weights():
 
 def setup():
     ROOT.mkdir(parents=True, exist_ok=True)
-    print("Setting up: dependencies, kernel build and about 11 GB of weights, in parallel...", flush=True)
+    print("Setting up: Python 3.10 environment and about 11 GB of weights, in parallel...", flush=True)
     with ThreadPoolExecutor(3) as pool:
-        build = pool.submit(fetch_repo_and_build)
-        others = [pool.submit(install_deps), pool.submit(download_weights)]
-        [f.result() for f in others]
-        return build.result()
+        for job in [pool.submit(f) for f in (fetch_repo, install_env, download_weights)]:
+            job.result()
+    print("Building the CUDA kernels...", flush=True)
+    return build_kernels()
 
 
 # ---------------------------------------------------------------- measurement
@@ -245,25 +260,33 @@ def measure(report):
         Image.fromarray(arr).save(ROOT / f"{name}.png")
 
 
-def main():
-    if "--measure" not in sys.argv:
-        started = time.time()
-        report = {"kernel_build": setup(), "setup_seconds": round(time.time() - started)}
-        (ROOT / "report.json").write_text(json.dumps(report))
-        paths = [DEPS, ROOT / "kernels", REPO / "hart"]
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths))}
-        sys.exit(subprocess.call([sys.executable, os.path.abspath(__file__), "--measure"], env=env))
-
-    report = json.loads((ROOT / "report.json").read_text())
-    try:
-        measure(report)
-    except Exception:
-        report["error"] = traceback.format_exc()[-4000:]
+def publish(report):
     (ROOT / "report.json").write_text(json.dumps(report, indent=2))
     print("\n===== PROBE REPORT =====")
     print(json.dumps(report, indent=2))
     print(f"Images are in {ROOT}")
 
 
+def main():
+    if "--measure" not in sys.argv:
+        started = time.time()
+        try:
+            report = {"kernel_build": setup(), "setup_seconds": round(time.time() - started)}
+        except Exception:
+            publish({"error": traceback.format_exc()[-4000:]})
+            return 1
+        (ROOT / "report.json").write_text(json.dumps(report))
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, [ROOT / "kernels", REPO / "hart"]))}
+        return subprocess.call([str(ENV_PYTHON), os.path.abspath(__file__), "--measure"], env=env)
+
+    report = json.loads((ROOT / "report.json").read_text())
+    try:
+        measure(report)
+    except Exception:
+        report["error"] = traceback.format_exc()[-4000:]
+    publish(report)
+    return 1 if "error" in report else 0
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
