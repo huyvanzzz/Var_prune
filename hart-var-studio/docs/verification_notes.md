@@ -86,3 +86,8 @@ What the paper leaves open, so a reimplementation must choose:
 - [paper] FasterVAR reports no HART result, and never mentions precision. The closest case is STAR (alpha 0.96 at scale 64, no skipped scales): 1.74x.
 - Expected from the stage timings, not yet measured: FasterVAR about 2600 ms, about 1.7x over Base.
 - Image quality with FP16 diffusion is checked at server startup against the FP32 image (same prompt and seed).
+
+## Decision: FP32 diffusion in both branches (2026-12-31)
+- Supersedes the FP16 decision. In the first Kaggle run with FP16 diffusion, FasterVAR produced NaN at warm-up while Base was fine, so the server stopped. The prompt and seed also differed from the earlier FP32 runs, so precision is the likely cause, not a proven one.
+- FasterVAR is back to the authors' code. Base diffusion is raised from FP16 to FP32.
+- Expected from the stage timings, not yet measured: Base about 5400 ms, about 1.5x speedup.

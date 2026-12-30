@@ -7,15 +7,28 @@ import numpy as np
 import torch
 from PIL import Image
 
-from backend.metrics import compute_image_metrics
 from backend.runners.base_runner import Branch, Comparison, StudioEngine
 from backend.runners.timing import StageTimer, cfg_schedule
 from backend.schemas import GPUInfo
 
 ALPHA = "0.96"  # hardcoded in the authors' sample_fastervar.py
 MAX_TOKENS = 300
-PRECISION_CHECK_PROMPTS = ("A ceramic teapot by a sunlit window", "Portrait of an old fisherman, 35mm photo")
+WARM_UP_PROMPT = "A ceramic teapot on a linen tablecloth by a sunlit window, 35mm film photo"
 ROLES = ("Qwen2 text encoder + Base", "FasterVAR")
+
+
+def _run_diffusion_in_fp32(diffloss):
+    """Gives Base the precision the authors' FasterVAR loop already uses for this step.
+
+    FP16 is not an option for both: FasterVAR produced NaN with it on a T4.
+    """
+    sample = diffloss.sample
+
+    def sample_in_fp32(z, **kwargs):
+        with torch.autocast("cuda", enabled=False):
+            return sample(z=z.float(), **kwargs)
+
+    diffloss.sample = sample_in_fp32
 
 
 class HartEngine(StudioEngine):
@@ -23,34 +36,13 @@ class HartEngine(StudioEngine):
         self.encode = encode
         self.text_timer = StageTimer(sync=lambda: torch.cuda.synchronize(0))
         self.models = (base_model, fast_model)
-        self.fast_diffusion_fp16 = True
-        self._run_fast_diffusion_like_base(fast_model.diffloss)
+        _run_diffusion_in_fp32(base_model.diffloss)
         self.timers = []
         for gpu, model in enumerate(self.models):
             timer = StageTimer(sync=lambda gpu=gpu: torch.cuda.synchronize(gpu))
             timer.wrap(model.diffloss, "sample", "diffusion")
             timer.wrap(model.vae_proxy[0], "fhat_to_img", "vae")
             self.timers.append(timer)
-
-    def _run_fast_diffusion_like_base(self, diffloss):
-        """The authors turn autocast off here (FP32) while Base keeps FP16. Turn it back on."""
-        sample = diffloss.sample
-
-        def sample_in_fp16(*args, **kwargs):
-            with torch.autocast("cuda", dtype=torch.float16, enabled=self.fast_diffusion_fp16):
-                return sample(*args, **kwargs)
-
-        diffloss.sample = sample_in_fp16
-
-    def fp16_vs_fp32_psnr(self, prompt, seed):
-        """How close FasterVAR's image stays to the one from the authors' FP32 diffusion."""
-        fp16 = self.generate(prompt, seed, 4.5).fastervar.image
-        self.fast_diffusion_fp16 = False
-        try:
-            fp32 = self.generate(prompt, seed, 4.5).fastervar.image
-        finally:
-            self.fast_diffusion_fp16 = True
-        return compute_image_metrics(fp32, fp16, compute_lpips=False)["psnr_db"]
 
     def gpus(self):
         info = []
@@ -133,8 +125,5 @@ def load_engine(weights: Path) -> HartEngine:
 
     hart = weights / "hart-0.7b-1024px" / "llm"
     engine = HartEngine(_load_hart(hart, 0), _load_hart(hart, 1), encode)
-    engine.generate("warm-up", seed=0, cfg_scale=4.5)  # the first run is slower and would skew timings
-    for prompt in PRECISION_CHECK_PROMPTS:
-        psnr = engine.fp16_vs_fp32_psnr(prompt, seed=42)
-        print(f"FasterVAR diffusion FP16 vs FP32: PSNR {psnr} dB ({prompt})", flush=True)
+    engine.generate(WARM_UP_PROMPT, seed=42, cfg_scale=4.5)  # the first run is slower and would skew timings
     return engine

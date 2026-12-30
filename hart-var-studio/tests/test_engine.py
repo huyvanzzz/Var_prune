@@ -55,12 +55,14 @@ class FakeHart:
     def __init__(self, torch, value):
         self.torch, self.value, self.calls = torch, value, []
         self.diffusion_precision = []
-        self.diffloss = type("Diff", (), {"sample": lambda _: self.diffusion_precision.append(PRECISION[-1])})()
+        record = lambda _, z, cfg: self.diffusion_precision.append((PRECISION[-1], str(z.dtype)))
+        self.diffloss = type("Diff", (), {"sample": record})()
         self.vae_proxy = (type("Vae", (), {"fhat_to_img": lambda self, img: img})(),)
 
     def _infer(self, **kwargs):
         self.calls.append(kwargs)
-        self.diffloss.sample()
+        z = self.torch.ones(2, dtype=self.torch.float32 if kwargs["name"] == "fastervar" else self.torch.float16)
+        self.diffloss.sample(z=z, cfg=0.0)
         return self.vae_proxy[0].fhat_to_img(self.torch.full((1, 3, 8, 8), self.value))
 
     def autoregressive_infer_cfg(self, **kwargs):
@@ -107,15 +109,7 @@ def test_nan_image_is_an_error_not_a_black_picture(make_engine):
         engine.generate("a cup", seed=1, cfg_scale=4.5)
 
 
-def test_diffusion_runs_in_fp16_in_both_branches(make_engine):
+def test_diffusion_runs_in_fp32_in_both_branches(make_engine):
     engine, (base, fast) = make_engine()
     engine.generate("a cup", seed=1, cfg_scale=4.5)
-    assert base.diffusion_precision == fast.diffusion_precision == ["torch.float16"]
-
-
-def test_precision_check_compares_fp16_with_authors_fp32_then_restores_fp16(make_engine):
-    engine, (_, fast) = make_engine()
-    assert engine.fp16_vs_fp32_psnr("a cup", seed=1) == 100.0  # the fake returns identical images
-    assert set(fast.diffusion_precision) == {"torch.float16", "FP32"}
-    engine.generate("a cup", seed=1, cfg_scale=4.5)
-    assert fast.diffusion_precision[-1] == "torch.float16"
+    assert base.diffusion_precision == fast.diffusion_precision == [("FP32", "torch.float32")]
